@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Process cleanup checklist</title>
+<style>
+:root {
+  --bg: #f6f7f9;
+  --fg: #1d2330;
+  --muted: #5d6677;
+  --card: #ffffff;
+  --border: #d9dde5;
+  --recommended: #1f7a3d;
+  --accent: #2457d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171f;
+    --fg: #e6e9f0;
+    --muted: #9aa3b5;
+    --card: #1d222d;
+    --border: #333a4a;
+    --recommended: #4cc474;
+    --accent: #7aa2ff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.4;
+}
+main { max-width: 760px; margin: 0 auto; }
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.tile {
+  flex: 1 1 100px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.tile span { display: block; color: var(--muted); font-size: 0.8rem; }
+.tile strong { font-size: 1.2rem; }
+section {
+  margin-bottom: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+section h2 { margin: 0; padding: 10px 12px; font-size: 1rem; border-bottom: 1px solid var(--border); }
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.row:last-child { border-bottom: 0; }
+.row input { margin-top: 4px; flex: none; }
+.row .info { flex: 1 1 auto; min-width: 0; }
+.row .name { display: block; font-weight: 600; }
+.row .reason, .row .count, .row .cpu { display: block; color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.row .size { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+button {
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+button#btn-close { color: #ffffff; background: var(--accent); border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+pre {
+  margin-top: 16px;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="tiles">
+    <div class="tile"><span>Memory in use</span><strong id="tile-used"></strong></div>
+    <div class="tile"><span>Selected to free</span><strong id="tile-selected"></strong></div>
+    <div class="tile"><span>In use after</span><strong id="tile-after"></strong></div>
+  </div>
+  <div id="groups"></div>
+  <div class="actions">
+    <button type="button" id="btn-close">Close selected</button>
+    <button type="button" id="btn-reset">Reset to recommended</button>
+    <button type="button" id="btn-clear">Clear all</button>
+  </div>
+  <pre id="prompt-text" hidden></pre>
+</main>
+<script>
+const DATA = { focus: 'memory', totals: { processCount: 860, memoryUsedBytes: 26951761920, memoryTotalBytes: 34359738368, cpuLoadPercent: 34 }, rows: [ { id: 'leftover', category: 'leftover', name: 'Leftover helpers from closed terminals', reason: 'Left behind by a closed terminal, idle', count: 106, freesBytes: 536870912, cpuPercent: 0.4, recommended: true }, { id: 'busy-leftover-grep', category: 'busy-leftover', name: 'grep', reason: 'Left behind by a closed terminal, still active', count: 55, freesBytes: 115343360, cpuPercent: 12.5, recommended: false }, { id: 'p6144-638680000000000000', category: 'not-responding', name: 'Sample Editor', reason: 'Not responding', count: 1, freesBytes: 314572800, cpuPercent: 0, recommended: false }, { id: 'p7168-638680000000000000', category: 'idle-background', name: 'Node.js JavaScript Runtime', reason: 'Quiet during the check', count: 1, freesBytes: 786432000, cpuPercent: 0, recommended: false } ] };
+
+const CATEGORIES = [
+  { id: 'leftover', label: 'Leftover helpers from closed terminals' },
+  { id: 'busy-leftover', label: 'Busy leftovers' },
+  { id: 'not-responding', label: 'Not responding' },
+  { id: 'idle-background', label: 'Idle in the background' }
+];
+
+const BYTES_PER_MB = 1048576;
+const BYTES_PER_GB = 1073741824;
+
+function formatSize(bytes) {
+  if (bytes < BYTES_PER_GB) {
+    return Math.round(bytes / BYTES_PER_MB) + ' MB';
+  }
+  return (bytes / BYTES_PER_GB).toFixed(1) + ' GB';
+}
+
+function createText(tag, className, text) {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+function createRow(row) {
+  const label = document.createElement('label');
+  label.className = 'row';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.dataset.id = row.id;
+  checkbox.addEventListener('change', updateTiles);
+
+  const info = document.createElement('span');
+  info.className = 'info';
+  info.appendChild(createText('span', 'name', row.name));
+  info.appendChild(createText('span', 'reason', row.reason));
+  if (row.count > 1) {
+    info.appendChild(createText('span', 'count', row.count + ' programs'));
+  }
+  if (DATA.focus === 'cpu') {
+    info.appendChild(createText('span', 'cpu', 'CPU ' + row.cpuPercent + '%'));
+  }
+
+  label.appendChild(checkbox);
+  label.appendChild(info);
+  label.appendChild(createText('span', 'size', formatSize(row.freesBytes)));
+  return label;
+}
+
+function createGroup(category, rows) {
+  const group = document.createElement('section');
+  group.id = 'group-' + category.id;
+  group.appendChild(createText('h2', '', category.label));
+  rows.forEach(function (row) {
+    group.appendChild(createRow(row));
+  });
+  return group;
+}
+
+function renderRows() {
+  const container = document.getElementById('groups');
+  CATEGORIES.forEach(function (category) {
+    const rows = DATA.rows.filter(function (row) { return row.category === category.id; });
+    if (rows.length > 0) {
+      container.appendChild(createGroup(category, rows));
+    }
+  });
+}
+
+function checkboxes() {
+  return Array.from(document.querySelectorAll('input[data-id]'));
+}
+
+function applyDefaults() {
+  const recommended = new Set(DATA.rows.filter(function (row) { return row.recommended; }).map(function (row) { return row.id; }));
+  checkboxes().forEach(function (checkbox) {
+    checkbox.checked = recommended.has(checkbox.dataset.id);
+  });
+}
+
+function selectedIds() {
+  const ticked = new Set(checkboxes().filter(function (checkbox) { return checkbox.checked; }).map(function (checkbox) { return checkbox.dataset.id; }));
+  return DATA.rows.filter(function (row) { return ticked.has(row.id); }).map(function (row) { return row.id; });
+}
+
+function updateTiles() {
+  const ids = new Set(selectedIds());
+  const selected = DATA.rows.reduce(function (sum, row) { return ids.has(row.id) ? sum + row.freesBytes : sum; }, 0);
+  const used = DATA.totals.memoryUsedBytes;
+  document.getElementById('tile-used').textContent = formatSize(used);
+  document.getElementById('tile-selected').textContent = formatSize(selected);
+  document.getElementById('tile-after').textContent = formatSize(Math.max(used - selected, 0));
+}
+
+function buildPromptText() {
+  const ids = selectedIds();
+  if (ids.length === 0) {
+    return 'Close nothing';
+  }
+  return 'Close these ids: ' + ids.join(',');
+}
+
+function onCloseSelected() {
+  const text = buildPromptText();
+  if (typeof sendPrompt === 'function') {
+    sendPrompt(text);
+    return;
+  }
+  const output = document.getElementById('prompt-text');
+  output.textContent = text;
+  output.hidden = false;
+}
+
+function onClearAll() {
+  checkboxes().forEach(function (checkbox) {
+    checkbox.checked = false;
+  });
+}
+
+document.getElementById('btn-close').addEventListener('click', onCloseSelected);
+document.getElementById('btn-reset').addEventListener('click', function () {
+  applyDefaults();
+  updateTiles();
+});
+document.getElementById('btn-clear').addEventListener('click', function () {
+  onClearAll();
+  updateTiles();
+});
+
+renderRows();
+applyDefaults();
+updateTiles();
+</script>
+</body>
+</html>
