@@ -1,0 +1,14 @@
+{
+  "name": "process-cleanup",
+  "version": "1.0.0",
+  "description": "Find and close leftover, frozen and idle programs on a Windows PC, safely and only with your OK.",
+  "author": {
+    "name": "Ahmed M. Essawy",
+    "email": "ahm.elessawy@gmail.com",
+    "url": "https://github.com/ahmed-essawy"
+  },
+  "homepage": "https://github.com/ahmed-essawy/process-cleanup",
+  "repository": "https://github.com/ahmed-essawy/process-cleanup",
+  "license": "MIT",
+  "keywords": ["process", "cleanup", "memory", "cpu", "windows"]
+}
